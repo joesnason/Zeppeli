@@ -48,9 +48,11 @@ as empty (the skill is still listed, with no description). Other keys
 
 ## Lifecycle
 
-- **Scanned once per session**: `ui/repl.py`'s `main()` calls
-  `load_skills(initial_cwd)` right before building the `SystemMessage`
-  (both the interactive REPL and one-shot `-p`); `slack_bot.py` calls it
+- **Scanned once per launch**: `ui/repl.py`'s `_build_system_message()`
+  calls `load_skills(initial_cwd)` while building the `SystemMessage`
+  (the interactive REPL, one-shot `-p`, and
+  [`--resume`](sessions.md#resuming-a-session), which always lists the
+  skills on disk now rather than those from when the session was created); `slack_bot.py` calls it
   once at startup, and every new thread's `SystemMessage` uses that same
   list (`slack_bot/sessions.py`). Adding or editing a skill takes effect on
   the next launch.

@@ -41,6 +41,7 @@ from .messages import extract_text, tool_result_ok, truncate_tool_output, compac
 from .eventlog import (
     LOGS_DIR,
     log_path,
+    find_full_session_id,
     build_turns_and_outputs,
     log_session_started,
     log_run_started,
@@ -52,6 +53,7 @@ from .eventlog import (
 from .sessions import (
     SESSIONS_DIR,
     STORED_SESSION_VERSION,
+    SessionLoadError,
     StoredSession,
     StoredSessionMessage,
     ToolCallInfo,
@@ -67,6 +69,9 @@ from .sessions import (
     fail_run,
     finish_run_from_messages,
     append_history_from_messages,
+    load_session,
+    find_latest_session,
+    messages_from_history,
     save_session,
     flush_pending_writes,
 )
@@ -110,6 +115,7 @@ __all__ = [
     "compact_messages",
     "LOGS_DIR",
     "log_path",
+    "find_full_session_id",
     "build_turns_and_outputs",
     "log_session_started",
     "log_run_started",
@@ -119,6 +125,7 @@ __all__ = [
     "flush_pending_events",
     "SESSIONS_DIR",
     "STORED_SESSION_VERSION",
+    "SessionLoadError",
     "StoredSession",
     "StoredSessionMessage",
     "ToolCallInfo",
@@ -134,6 +141,9 @@ __all__ = [
     "fail_run",
     "finish_run_from_messages",
     "append_history_from_messages",
+    "load_session",
+    "find_latest_session",
+    "messages_from_history",
     "save_session",
     "flush_pending_writes",
 ]

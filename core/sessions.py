@@ -34,6 +34,7 @@ import atexit
 import dataclasses
 import json
 import os
+import re
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -42,7 +43,7 @@ from pathlib import Path
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from .messages import extract_text, tool_result_ok
+from .messages import extract_text, tool_result_ok, truncate_tool_output
 from .queued_writer import QueuedWriter
 
 SESSIONS_DIR = Path.home() / ".zeppeli" / "sessions"
@@ -294,6 +295,106 @@ def append_history_from_messages(session: StoredSession, messages: list, start_i
                     timestamp=_now_iso(),
                     toolCall=ToolCallInfo(tool=tc["name"], args=tc["args"]) if tc else None,
                 ))
+
+
+# --- resume (reading a session back) --------------------------------------
+
+class SessionLoadError(Exception):
+    """A stored session that can't be resumed — malformed id, no such file,
+    or unreadable/corrupt JSON. The message is user-facing."""
+
+
+# 8-char persisted id, or the full UUID the toolbar shows. Validated before
+# it's ever used to build a path, so `--resume ../../x` can't escape
+# SESSIONS_DIR.
+_SESSION_ID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}")
+
+
+def _read_session_file(path: Path) -> StoredSession:
+    try:
+        return StoredSession.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        raise SessionLoadError(f"session file not found: {path}") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SessionLoadError(f"could not read session file {path}: {e!r}") from e
+
+
+def load_session(session_id: str) -> StoredSession:
+    """Load a stored session by its 8-char id or full UUID. Raises
+    SessionLoadError."""
+    normalized = session_id.strip().lower()
+    if not _SESSION_ID_RE.fullmatch(normalized):
+        raise SessionLoadError(
+            f"invalid session id {session_id!r} (expected 8 hex characters or a full UUID)")
+    return _read_session_file(session_file_path(short_id(normalized)))
+
+
+def find_latest_session(cwd: str) -> StoredSession | None:
+    """The most recently updated session recorded for `cwd` that has any
+    conversation in it, or None. Unreadable files are skipped."""
+    latest = None
+    for path in SESSIONS_DIR.glob("session-*.json"):
+        try:
+            session = _read_session_file(path)
+        except SessionLoadError:
+            continue
+        if session.cwd != cwd or not session.history:
+            continue
+        # updatedAt is always _now_iso() (UTC, fixed offset), so the
+        # strings sort chronologically.
+        if latest is None or str(session.updatedAt) > str(latest.updatedAt):
+            latest = session
+    return latest
+
+
+_MISSING_TOOL_RESULT = "Error: the result of this tool call was not recorded."
+
+
+def messages_from_history(history: list) -> list:
+    """Inverse of append_history_from_messages(): rebuild LangChain messages
+    from stored history. The SystemMessage isn't stored, so the caller
+    prepends a freshly built one.
+
+    A run of consecutive assistant entries with a toolCall came from one
+    AIMessage, so they're merged back into one. Tool call ids aren't stored;
+    new ones are generated and paired with the following tool entries in
+    order. Every call ends up with exactly one result (a placeholder if none
+    was recorded) and a result with no call is dropped, since model APIs
+    reject unpaired ones."""
+    messages: list = []
+    pending: list[str] = []   # ids of calls still waiting for a result
+
+    def _close_pending():
+        for call_id in pending:
+            messages.append(ToolMessage(content=_MISSING_TOOL_RESULT, tool_call_id=call_id))
+        pending.clear()
+
+    previous_was_call = False
+    for entry in history:
+        is_call = entry.role == "assistant" and entry.toolCall is not None
+        if entry.role == "tool":
+            if pending:
+                output = entry.toolResult.output if entry.toolResult else entry.content
+                messages.append(ToolMessage(
+                    content=truncate_tool_output(output), tool_call_id=pending.pop(0),
+                    additional_kwargs={"full_output": output}))
+        elif is_call:
+            call_id = f"call_{uuid.uuid4().hex}"
+            call = {"name": entry.toolCall.tool, "args": entry.toolCall.args, "id": call_id}
+            if previous_was_call:
+                last = messages.pop()
+                messages.append(AIMessage(content=last.content, tool_calls=[*last.tool_calls, call]))
+            else:
+                _close_pending()
+                messages.append(AIMessage(content=entry.content, tool_calls=[call]))
+            pending.append(call_id)
+        else:
+            _close_pending()
+            cls = HumanMessage if entry.role == "user" else AIMessage
+            messages.append(cls(content=entry.content))
+        previous_was_call = is_call
+    _close_pending()
+    return messages
 
 
 # --- disk I/O ---------------------------------------------------------------

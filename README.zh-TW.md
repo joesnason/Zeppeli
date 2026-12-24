@@ -90,6 +90,10 @@ python3 cli.py
   `--base-url http://host:8000/v1 --model hosted_vllm/qwen3.6-27b-awq-int4`）。
   在 REPL 中也可以用行內 `@path` 或 `/image <path>` 附加。
   見 [`docs/models.zh-TW.md`](docs/models.zh-TW.md#vision--image-input)。
+- `python3 cli.py --resume [ID]` — 接續先前的 session：`ID` 為 8 碼 id
+  （或完整 UUID）；省略時接續目前目錄最近的 session。接續時會重新掃描
+  skill。也可搭配 `-p`。
+  見 [`docs/sessions.zh-TW.md`](docs/sessions.zh-TW.md#resuming-a-session)。
 
 ```
 Ollama Chat (gemma4:26b-nvfp4)  — type 'quit' or Ctrl+C to exit
@@ -163,7 +167,7 @@ session 開始時，會掃描 `~/.zeppeli/skills/<name>/` 與
 
 每次執行 — 互動 REPL 或單次 `-p` — 都會自動記錄到
 `~/.zeppeli/sessions/session-<id>.json`（對話歷史加上每輪的執行統計），
-不需任何旗標。儲存格式與生命週期見
+不需任何旗標。可用 `--resume` 接續。儲存格式與生命週期見
 [`docs/sessions.zh-TW.md`](docs/sessions.zh-TW.md)。
 
 ## 事件日誌（Event Log）

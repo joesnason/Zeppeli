@@ -34,6 +34,7 @@ import core.eventlog as eventlog
 import ui.repl as repl
 from core.eventlog import (
     build_turns_and_outputs,
+    find_full_session_id,
     flush_pending_events,
     log_cli_error,
     log_model_activity,
@@ -382,3 +383,17 @@ def test_main_logs_cli_error_on_uncaught_exception(tmp_zeppeli_dirs, monkeypatch
     assert len(cli_errors) == 1
     assert cli_errors[0]["data"]["name"] == "RuntimeError"
     assert "simulated load_llm failure" in cli_errors[0]["data"]["message"]
+
+
+def test_find_full_session_id(tmp_zeppeli_dirs):
+    assert find_full_session_id("deadbeef") is None
+    full = "deadbeef-0000-4000-8000-000000000001"
+    log_run_started(full, "r", "hi")
+    flush_pending_events()
+    assert find_full_session_id("deadbeef") == full
+    assert repl._resumed_session_id("deadbeef") == full
+    log_run_started(full[:-1] + "2", "r", "hi")
+    flush_pending_events()
+    assert find_full_session_id("deadbeef") is None  # ambiguous
+    fallback = repl._resumed_session_id("deadbeef")
+    assert fallback.startswith("deadbeef-") and len(fallback) == 36

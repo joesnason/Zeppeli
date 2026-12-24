@@ -22,22 +22,30 @@ Covers:
   core.sessions.SESSIONS_DIR redirected to a temp dir (via the shared
   tmp_zeppeli_dirs fixture, tests/conftest.py), asserting exactly one
   session-<8char>.json file is created
+- resume: load_session()/find_latest_session()/messages_from_history(),
+  cli.py's --resume, and ui.repl.main(resume_session=...)
 """
 
 import json
 import time
 import uuid
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 import core.sessions as sessions
+import cli
 import ui.repl as repl
 from core.sessions import (
+    SessionLoadError,
     StoredSession,
     append_history_from_messages,
     create_session,
     default_title,
+    find_latest_session,
     finish_run_from_messages,
+    load_session,
+    messages_from_history,
     save_session,
     session_file_path,
     short_id,
@@ -387,3 +395,136 @@ def test_main_prompt_mode_writes_one_session_file(tmp_zeppeli_dirs, monkeypatch)
     assert len(data["runs"]) == 1
     assert data["runs"][0]["status"] == "completed"
     assert len(data["history"]) == 2
+
+
+# --- resume -------------------------------------------------------------------
+
+def _stored(cwd="/x", text="hi", updated=None):
+    s = create_session(str(uuid.uuid4()), cwd, "m")
+    if text:
+        append_history_from_messages(s, [HumanMessage(content=text), AIMessage(content="yo")], 0)
+    if updated:
+        s.updatedAt = updated
+    sessions._write_json_atomic(session_file_path(s.id), s.to_dict())
+    return s
+
+
+def test_messages_from_history_round_trip():
+    long_output = "\n".join(f"line {i}" for i in range(100))
+    original = [
+        HumanMessage(content="q"),
+        AIMessage(content="looking", tool_calls=[
+            {"name": "list_files", "args": {"path": "."}, "id": "a"},
+            {"name": "read_file", "args": {"path": "f"}, "id": "b"},
+        ]),
+        ToolMessage(content="first", tool_call_id="a"),
+        ToolMessage(content="cut", tool_call_id="b", additional_kwargs={"full_output": long_output}),
+        AIMessage(content="", tool_calls=[{"name": "list_files", "args": {}, "id": "c"}]),
+        ToolMessage(content="third", tool_call_id="c"),
+        AIMessage(content="done"),
+    ]
+    s = _fresh_session()
+    append_history_from_messages(s, original, 0)
+    rebuilt = messages_from_history(s.history)
+
+    assert [type(m) for m in rebuilt] == [type(m) for m in original]
+    assert rebuilt[1].content == "looking"
+    assert [(c["name"], c["args"]) for c in rebuilt[1].tool_calls] == [
+        ("list_files", {"path": "."}), ("read_file", {"path": "f"})]
+    ids = [c["id"] for m in rebuilt if isinstance(m, AIMessage) for c in m.tool_calls]
+    assert len(set(ids)) == 3
+    assert [m.tool_call_id for m in rebuilt if isinstance(m, ToolMessage)] == ids
+    assert "[truncated" in rebuilt[3].content
+    assert rebuilt[3].additional_kwargs["full_output"] == long_output
+
+    again = _fresh_session()
+    append_history_from_messages(again, rebuilt, 0)
+    strip = [{k: v for k, v in m.to_dict().items() if k != "timestamp"} for m in s.history]
+    assert strip == [{k: v for k, v in m.to_dict().items() if k != "timestamp"} for m in again.history]
+
+
+def test_messages_from_history_repairs_unpaired_tool_entries():
+    s = _fresh_session()
+    append_history_from_messages(s, [
+        ToolMessage(content="orphan", tool_call_id="z"),
+        HumanMessage(content="q"),
+        AIMessage(content="", tool_calls=[{"name": "list_files", "args": {}, "id": "a"}]),
+        HumanMessage(content="next"),
+    ], 0)
+    rebuilt = messages_from_history(s.history)
+    assert [type(m) for m in rebuilt] == [HumanMessage, AIMessage, ToolMessage, HumanMessage]
+    assert rebuilt[2].tool_call_id == rebuilt[1].tool_calls[0]["id"]
+    assert rebuilt[2].content.startswith("Error:")
+
+
+def test_load_session_by_short_or_full_id(tmp_zeppeli_dirs):
+    s = _stored()
+    assert load_session(s.id).to_dict() == s.to_dict()
+    assert load_session(s.id.upper() + str(uuid.uuid4())[8:]).id == s.id
+
+
+@pytest.mark.parametrize("bad", ["../../etc", "abc", "zzzzzzzz", "deadbeef/../x", "deadbeef"])
+def test_load_session_bad_or_missing_id(tmp_zeppeli_dirs, bad):
+    with pytest.raises(SessionLoadError):
+        load_session(bad)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", "{}"])
+def test_load_session_corrupt_file(tmp_zeppeli_dirs, text):
+    sessions.SESSIONS_DIR.mkdir(parents=True)
+    session_file_path("deadbeef").write_text(text)
+    with pytest.raises(SessionLoadError):
+        load_session("deadbeef")
+    assert find_latest_session("/x") is None
+
+
+def test_find_latest_session_filters_by_cwd_and_history(tmp_zeppeli_dirs):
+    assert find_latest_session("/x") is None  # directory doesn't exist yet
+    _stored(updated="2026-01-01T00:00:00+00:00")
+    newest = _stored(updated="2026-01-02T00:00:00+00:00")
+    _stored(cwd="/other", updated="2026-01-03T00:00:00+00:00")
+    _stored(text=None, updated="2026-01-04T00:00:00+00:00")
+    assert find_latest_session("/x").id == newest.id
+
+
+def test_cli_resume_flag(tmp_zeppeli_dirs, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli._resolve_resume(cli._parse_args([])) is None
+    for argv in (["--resume"], ["--resume", "deadbeef"], ["--resume", "../x"]):
+        with pytest.raises(SystemExit) as e:
+            cli._resolve_resume(cli._parse_args(argv))
+        assert e.value.code == 2
+    s = _stored(cwd=str(tmp_path.cwd()))
+    args = cli._parse_args(["--resume", "-p", "hello"])
+    assert args.prompt == "hello"
+    assert cli._resolve_resume(args).id == s.id
+    assert cli._resolve_resume(cli._parse_args(["--resume", s.id])).id == s.id
+
+
+def test_main_resume_continues_same_session_file(tmp_zeppeli_dirs, monkeypatch, capsys):
+    monkeypatch.setattr(repl, "load_llm", lambda **k: object())
+    monkeypatch.setattr(repl, "model_supports_reasoning", lambda *a, **k: False)
+    monkeypatch.setattr(repl, "get_context_window", lambda *a, **k: None)
+    seen = {}
+
+    async def _fake_run_turn(llm, messages, user_input, *a, **k):
+        seen["messages"] = list(messages)
+        messages.append(HumanMessage(content=user_input))
+        messages.append(AIMessage(content="ok"))
+
+    monkeypatch.setattr(repl, "run_turn", _fake_run_turn)
+    repl.main(prompt="first")
+    full_id = repl._session_state["id"]
+    capsys.readouterr()
+
+    repl.main(prompt="second", model="other", resume_session=load_session(full_id))
+
+    assert repl._session_state["id"] == full_id
+    assert [type(m) for m in seen["messages"]] == [SystemMessage, HumanMessage, AIMessage]
+    assert len(list(sessions.SESSIONS_DIR.glob("*.json"))) == 1
+    stored = load_session(full_id)
+    assert [m.content for m in stored.history] == ["first", "ok", "second", "ok"]
+    assert len(stored.runs) == 2
+    assert stored.model == "other"
+    out = capsys.readouterr()
+    assert "Resumed session" in out.err and "Resumed session" not in out.out

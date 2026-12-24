@@ -16,6 +16,9 @@ local Ollama — see docs/models.md.
 
 --image PATH (repeatable) attaches a local image file — see the "Vision /
 image input" section of docs/models.md.
+
+--resume [ID] continues a stored session (the latest one for the current
+directory when ID is omitted) — see docs/sessions.md.
 """
 
 import argparse
@@ -25,6 +28,7 @@ import pathlib
 import sys
 
 from core.images import is_image_path
+from core.sessions import SessionLoadError, StoredSession, find_latest_session, load_session
 from ui import MODE_APPROVAL, MODE_AUTO, MODE_YOLO, main
 
 
@@ -78,6 +82,13 @@ def _build_parser():
              "edge before sending. Requires a vision-capable model. With "
              "-p/--prompt, attaches to that one turn; without it, attaches "
              "to your first message in the REPL.",
+    )
+    parser.add_argument(
+        "--resume", type=str, nargs="?", const="", default=None, metavar="ID",
+        help="Continue a previous session: ID is its 8-character id or full "
+             "UUID; without ID, the latest session for the current "
+             "directory. Skills are re-scanned and the current directory "
+             "is used. Works with -p/--prompt too.",
     )
     return parser
 
@@ -289,6 +300,23 @@ def _resolve_images(args) -> list[str]:
     return paths
 
 
+def _resolve_resume(args) -> StoredSession | None:
+    """Load the session --resume points at, failing fast with SystemExit(2)
+    (same as _resolve_images) if there's nothing usable to resume."""
+    if args.resume is None:
+        return None
+    if not args.resume:
+        cwd = str(pathlib.Path.cwd())
+        session = find_latest_session(cwd)
+        if session is None:
+            _build_parser().error(f"--resume: no previous session found for {cwd}")
+        return session
+    try:
+        return load_session(args.resume)
+    except SessionLoadError as e:
+        _build_parser().error(f"--resume: {e}")
+
+
 if __name__ == "__main__":
     args = _parse_args()
     if args.yolo_mode:
@@ -299,5 +327,6 @@ if __name__ == "__main__":
         mode = MODE_APPROVAL
     model, base_url, api_key = _resolve_config(args)
     images = _resolve_images(args)
+    resume_session = _resolve_resume(args)
     main(mode=mode, prompt=args.prompt, model=model, base_url=base_url,
-         api_key=api_key, images=images)
+         api_key=api_key, images=images, resume_session=resume_session)

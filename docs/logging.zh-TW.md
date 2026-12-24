@@ -188,9 +188,10 @@ exist_ok=True)`），與 sessions 目錄相同。
   模型只會在第一個 hop 多付出一次失敗嘗試，而非每輪的每個 hop。透過
   `--base-url` 使用的雲端／自架模型沒有對應機制，因此它們的
   `chunk.thinking` 永遠是空的。
-- **`session_started.recoveredInterruptedRuns` 永遠為 `0`。** 本程式碼
-  沒有 session 恢復的概念 — 每個行程都會開始全新的 session id／日誌檔，
-  所以永遠沒有東西需要「恢復」。
+- **`session_started.recoveredInterruptedRuns` 永遠為 `0`。**
+  [`--resume`](sessions.zh-TW.md#resuming-a-session) 會接續 session 的日誌
+  （在同一檔案再加一行 `session_started`），但不會偵測或恢復中途被中斷的
+  run。
 - **沒有 `maxTurns` 欄位。** `ui/turn.py` 的工具呼叫迴圈確實沒有上限 —
   這個 CLI 中不存在此類設定，因此省略該欄位，而非捏造一個。
 - **`cli_error` 只涵蓋 session 存在之後的例外** — 即 `ui/repl.py` 的

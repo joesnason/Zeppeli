@@ -95,6 +95,10 @@ typing at the input prompt to clear the line back to empty.
   (e.g. `--base-url http://host:8000/v1 --model hosted_vllm/qwen3.6-27b-awq-int4`).
   In the REPL you can also attach with `@path` inline or `/image <path>`.
   See [`docs/models.md`](docs/models.md#vision--image-input).
+- `python3 cli.py --resume [ID]` — continue a previous session: `ID` is its
+  8-character id (or full UUID); without it, the latest session for the
+  current directory. Skills are re-scanned on resume. Works with `-p` too.
+  See [`docs/sessions.md`](docs/sessions.md#resuming-a-session).
 
 ```
 Ollama Chat (gemma4:26b-nvfp4)  — type 'quit' or Ctrl+C to exit
@@ -172,7 +176,7 @@ frontmatter to hide it. See [`docs/skills.md`](docs/skills.md).
 
 Every run — interactive REPL or one-shot `-p` — is automatically recorded
 to `~/.zeppeli/sessions/session-<id>.json` (conversation history plus
-per-turn run stats), no flag required. See
+per-turn run stats), no flag required. Continue one with `--resume`. See
 [`docs/sessions.md`](docs/sessions.md) for the storage format and lifecycle.
 
 ## Event Log

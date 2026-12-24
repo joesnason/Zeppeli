@@ -45,8 +45,9 @@ Known limitations (see docs/logging.md):
   for a local model that doesn't advertise the capability.
 - session_started has no "maxTurns" field — run_turn()'s tool-call loop is
   genuinely unbounded, no such config exists in this CLI.
-- "recoveredInterruptedRuns" is always 0 — this codebase has no
-  session-resume concept; every process starts a fresh session id/file.
+- "recoveredInterruptedRuns" is always 0 — --resume continues a session's
+  log (a second session_started line in the same file) but doesn't detect
+  or recover runs that were interrupted mid-turn.
 - cli_error only covers exceptions raised after a session exists (i.e.
   inside ui/repl.py's main(), after the session id is minted) — pre-session
   argparse validation errors in cli.py already exit cleanly via
@@ -77,6 +78,14 @@ def _now_iso() -> str:
 
 def log_path(session_id: str) -> Path:
     return LOGS_DIR / f"log-{session_id}.jsonl"
+
+
+def find_full_session_id(short_id: str) -> str | None:
+    """Recover a session's full UUID from its event log's filename — session
+    history only stores the first 8 characters. None unless exactly one log
+    matches. Used by --resume to keep appending to the same log."""
+    matches = list(LOGS_DIR.glob(f"log-{short_id}-*.jsonl"))
+    return matches[0].stem.removeprefix("log-") if len(matches) == 1 else None
 
 
 # --- turns[] / modelOutputs[] construction ---------------------------------

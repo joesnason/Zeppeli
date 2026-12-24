@@ -5,6 +5,7 @@ network dependency."""
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+import core.sessions as sessions
 import core.skills as skills
 from core.tools import read_file, resolve_paths
 from ui import repl
@@ -223,3 +224,37 @@ def test_main_system_prompt_unchanged_without_skills(tmp_zeppeli_dirs, monkeypat
     monkeypatch.setattr(repl, "run_turn", _fake_run_turn)
     repl.main(prompt="hi", mode="approval")
     assert "Available skills (specialized" not in captured["system"]
+
+
+def test_main_resume_rescans_skills(tmp_zeppeli_dirs, tmp_path, monkeypatch):
+    """A resumed session lists the skills on disk now, not those that
+    existed when it was created."""
+    user_dir = tmp_path / "user_skills"
+    old = _make_skill(user_dir, "old-skill", "---\ndescription: old one\n---\n")
+    monkeypatch.setattr(repl, "load_llm", lambda **k: object())
+    monkeypatch.setattr(repl, "model_supports_reasoning", lambda *a, **k: False)
+    monkeypatch.setattr(repl, "get_context_window", lambda *a, **k: None)
+    seen = []
+
+    async def _fake_run_turn(llm, messages, user_input, *a, **k):
+        seen.append(list(messages))
+        messages.append(HumanMessage(content=user_input))
+        messages.append(AIMessage(content="ok"))
+
+    monkeypatch.setattr(repl, "run_turn", _fake_run_turn)
+    repl.main(prompt="first")
+    assert "- old-skill: old one" in seen[0][0].content
+
+    (old / "SKILL.md").unlink()
+    project = tmp_path / "project"
+    _make_skill(skills.project_skills_dir(str(project)), "new-skill",
+                "---\ndescription: new one\n---\nbody\n")
+    monkeypatch.chdir(project)
+    repl.main(prompt="second", resume_session=sessions.load_session(repl._session_state["id"]))
+
+    system = [m for m in seen[1] if m.type == "system"]
+    assert len(system) == 1 and seen[1][0] is system[0]
+    assert "- new-skill: new one" in system[0].content
+    assert "old-skill" not in system[0].content
+    assert f"Working directory: {project.resolve()}" in system[0].content
+    assert "body" in read_file.invoke({"path": "skill://new-skill"})

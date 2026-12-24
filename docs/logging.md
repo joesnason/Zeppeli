@@ -201,9 +201,10 @@ of rewriting a whole JSON document:
   unsupported model costs one extra failed attempt on the very first hop,
   not every hop of every turn. Cloud/self-hosted models via `--base-url`
   have no equivalent, so `chunk.thinking` is always empty for those.
-- **`session_started.recoveredInterruptedRuns` is always `0`.** This
-  codebase has no session-resume concept — every process starts a fresh
-  session id/log file, so there's never anything to "recover."
+- **`session_started.recoveredInterruptedRuns` is always `0`.**
+  [`--resume`](sessions.md#resuming-a-session) continues a session's log
+  (adding another `session_started` line to the same file), but doesn't
+  detect or recover runs that were interrupted midway.
 - **No `maxTurns` field.** `ui/turn.py`'s tool-call loop is genuinely
   unbounded — no such config exists in this CLI, so the field is omitted
   rather than fabricated.

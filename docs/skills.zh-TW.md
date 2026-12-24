@@ -45,9 +45,10 @@ frontmatter 以 `yaml.safe_load` 解析（`parse_frontmatter()`）。缺少、�
 
 ## 生命週期
 
-- **每個 session 掃描一次**：`ui/repl.py` 的 `main()` 在建立
-  `SystemMessage` 之前呼叫 `load_skills(initial_cwd)`（互動 REPL 與單次
-  `-p` 皆然）；`slack_bot.py` 在啟動時呼叫一次，每個新討論串的
+- **每次啟動掃描一次**：`ui/repl.py` 的 `_build_system_message()` 在建立
+  `SystemMessage` 時呼叫 `load_skills(initial_cwd)`（互動 REPL、單次 `-p`
+  與 [`--resume`](sessions.zh-TW.md#resuming-a-session) 皆然；接續時一律
+  列出磁碟上現有的 skill，而非 session 建立當時的）；`slack_bot.py` 在啟動時呼叫一次，每個新討論串的
   `SystemMessage` 都使用同一份清單（`slack_bot/sessions.py`）。新增或修改
   skill 會在下次啟動時生效。
 - `build_skills_prompt()` 會在 `SYSTEM_PROMPT` 之後、`Working directory:`

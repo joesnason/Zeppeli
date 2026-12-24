@@ -52,6 +52,7 @@ from core import (
 )
 from core.eventlog import (
     build_turns_and_outputs,
+    find_full_session_id,
     flush_pending_events,
     log_cli_error,
     log_run_completed,
@@ -60,10 +61,12 @@ from core.eventlog import (
 )
 from core.messages import extract_text
 from core.sessions import (
+    StoredSession,
     append_history_from_messages,
     create_session,
     finish_run_from_messages,
     flush_pending_writes,
+    messages_from_history,
     save_session,
     start_run,
 )
@@ -417,13 +420,38 @@ async def _interactive_main_async(llm_with_tools, messages, history_session, ini
     console.print("\nBye!")
 
 
+def _build_system_message(initial_cwd: str) -> SystemMessage:
+    """Build the session's system message, scanning skills from disk. Used
+    for new and resumed sessions alike, so a resumed one always gets the
+    skills available now rather than when it was first created — see
+    core/skills.py / docs/skills.md."""
+    skills_prompt = build_skills_prompt(load_skills(initial_cwd))
+    return SystemMessage(content=SYSTEM_PROMPT + skills_prompt
+                         + f"\n\nWorking directory: {initial_cwd}")
+
+
+def _resumed_session_id(short_id: str) -> str:
+    """Full session id for a resumed session: the original UUID if its event
+    log still exists, else a new one sharing the stored 8-char prefix (which
+    is what ties the toolbar id, session file and event log together)."""
+    return find_full_session_id(short_id) or short_id + str(uuid.uuid4())[8:]
+
+
+def _print_resume_notice(session: StoredSession, initial_cwd: str, console: Console) -> None:
+    console.print(f"[dim]Resumed session {escape(session.id)} ({len(session.history)} messages)[/dim]")
+    if session.cwd != initial_cwd:
+        console.print(f"[yellow]Session was started in {escape(session.cwd)}; "
+                      f"now working in {escape(initial_cwd)}[/yellow]")
+
+
 def main(mode: str = MODE_APPROVAL, prompt: str | None = None,
          model: str | None = None, base_url: str | None = None, api_key: str | None = None,
-         images: list[str] | None = None):
+         images: list[str] | None = None, resume_session: StoredSession | None = None):
     console = Console()
     _mode_state["mode"] = mode
     _model_state["name"] = model or DEFAULT_MODEL
-    _session_state["id"] = str(uuid.uuid4())
+    _session_state["id"] = (_resumed_session_id(resume_session.id) if resume_session
+                            else str(uuid.uuid4()))
     _pending_images["paths"] = list(images or [])
 
     if mode == MODE_AUTO and prompt is None:
@@ -470,18 +498,24 @@ def main(mode: str = MODE_APPROVAL, prompt: str | None = None,
 
     try:
         llm_with_tools = load_llm(model=model, base_url=base_url, api_key=api_key)
-        # Skills are scanned once per session — see core/skills.py / docs/skills.md.
-        skills_prompt = build_skills_prompt(load_skills(initial_cwd))
-        messages = [SystemMessage(content=SYSTEM_PROMPT + skills_prompt
-                                  + f"\n\nWorking directory: {initial_cwd}")]
+        messages = [_build_system_message(initial_cwd)]
 
         # Created once per process and written immediately (0 runs, 0
         # history) so even a session that never completes a turn still
         # leaves a file. Same code path for interactive and one-shot -p —
         # see docs/sessions.md. Named history_session (not `session`)
         # because it's conventionally called `session` elsewhere in this
-        # REPL already.
-        history_session = create_session(_session_state["id"], initial_cwd, _model_state["name"])
+        # REPL already. With --resume, the loaded session is continued
+        # instead: same file, new turns appended after the old ones.
+        if resume_session is not None:
+            history_session = resume_session
+            history_session.model = _model_state["name"]
+            messages.extend(messages_from_history(history_session.history))
+            # stderr in -p mode, so stdout stays just the response.
+            _print_resume_notice(history_session, initial_cwd,
+                                 console if prompt is None else Console(stderr=True))
+        else:
+            history_session = create_session(_session_state["id"], initial_cwd, _model_state["name"])
         save_session(history_session)
 
         # Local Ollama only — cloud/litellm models have no equivalent

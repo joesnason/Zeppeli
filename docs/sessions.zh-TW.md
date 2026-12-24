@@ -58,7 +58,8 @@ exist_ok=True)`）— 在 session 真正需要儲存之前，不會碰 `~/.zeppe
 
 ## 生命週期
 
-- **每個行程建立一次**，在 `ui/repl.py` 的 `main()` 中、
+- **每個行程建立一次**（除非以 `--resume` 接續既有 session — 見
+  [接續 session](#resuming-a-session)），在 `ui/repl.py` 的 `main()` 中、
   `messages = [SystemMessage(...)]` 建好之後 — 在 `load_llm()` 之後，且
   （對互動式 `--auto-mode`）在信任閘門之後，因此拒絕信任永遠不會建立
   檔案。互動 REPL 與單次 `-p` 走完全相同的程式路徑。
@@ -146,6 +147,44 @@ LangChain 的 `messages` 清單（一般的 `HumanMessage`／`AIMessage`／
 `core/eventlog.py` 的 `build_turns_and_outputs()` 永遠看得到每一輪的每一則
 訊息，即使對話早已遠遠超過模型本身不再看到較舊中段輪次的 25 輪門檻。
 
+<a id="resuming-a-session"></a>
+## 接續 session
+
+`python3 cli.py --resume [ID]` 會接續已儲存的 session，REPL 與 `-p` 皆可
+使用。`cli.py` 的 `_resolve_resume()` 會在其他動作開始前先載入它；id 格式
+錯誤、檔案不存在或 JSON 損毀時，以代碼 2 結束。
+
+- **有 `ID`**：`load_session()` 接受 8 碼 id 或完整 UUID，並在用於組成
+  路徑之前以嚴格的格式驗證。
+- **沒有 `ID`**：`find_latest_session(cwd)` 選出 `cwd` 為目前目錄、
+  `history` 不為空且最近更新的 session，並略過無法讀取的檔案。
+
+接著 `ui/repl.py` 的 `main(resume_session=...)` 會：
+
+- **重新建立 system message**，使用與新 session 相同的
+  `_build_system_message()`。skill 會重新掃描，因此 session 建立後新增、
+  修改或移除的 skill 都會反映（見 [`docs/skills.zh-TW.md`](skills.zh-TW.md)）。
+  system message 從不儲存。
+- **使用目前的啟動目錄**，而非儲存的 `cwd`，來處理相對路徑、專案層 skill
+  與權限檢查。兩者不同時會顯示提示；儲存的 `cwd` 保持不變。
+- **使用這次啟動的模型**，並更新儲存的 `model`。
+- **重建對話**，使用上述轉換的反向函式 `messages_from_history()`。被拆成
+  多筆的工具呼叫會合併回一個 `AIMessage` 並取得新的 id，工具輸出會重新
+  截斷後才給模型，沒有結果紀錄的呼叫會補上佔位訊息，沒有對應呼叫的結果
+  則會捨棄。
+- **追加到同一個檔案**，找得到時也追加到同一份事件日誌：
+  `find_full_session_id()` 從日誌檔名找回完整 UUID；否則使用前 8 碼相同的
+  新 UUID。
+
+限制：
+
+- 圖片不會還原；只儲存了訊息的文字。
+- 中途被中斷的輪次不會還原，因為它的訊息從未寫入。該 run 會停在
+  `status: "running"`。
+- 沒有防止兩個行程同時開啟同一個 session：以最後寫入者為準。
+- Slack session 也存在此目錄且沒有標記，因此若 bot 的 `allowed_dir` 就是
+  目前目錄，不帶 id 的 `--resume` 可能會選到它。此時請指定 id。
+
 ## 在沒有既有先例下所做的判斷
 
 本程式碼先前沒有「provider」、設定目錄或短 session id 的概念 — 以下是
@@ -176,7 +215,7 @@ LangChain 的 `messages` 清單（一般的 `HumanMessage`／`AIMessage`／
 
 ## 測試
 
-`tests/test_sessions.py` 涵蓋資料結構、訊息轉換規則（包括多工具呼叫拆分與
+`tests/test_sessions.py` 涵蓋 session 接續、資料結構、訊息轉換規則（包括多工具呼叫拆分與
 `ok` 啟發式判斷）、run 分類、原子寫入行為（包括 `save_session()` 會吞掉
 寫入失敗）、寫入佇列本身（`save_session()` 不會因緩慢寫入而阻塞、排入的
 寫入依 FIFO 順序套用、寫入執行緒在失敗寫入後存活並繼續處理後續寫入、

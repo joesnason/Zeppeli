@@ -61,7 +61,8 @@ session actually needs saving.
 
 ## Lifecycle
 
-- **Created once** per process, in `ui/repl.py`'s `main()`, right after
+- **Created once** per process (unless `--resume` continues an existing
+  one — see [Resuming a session](#resuming-a-session)), in `ui/repl.py`'s `main()`, right after
   `messages = [SystemMessage(...)]` is built — after `load_llm()` and
   (for interactive `--auto-mode`) after the trust gate, so declining trust
   never creates a file. Identical code path for interactive REPL and
@@ -163,6 +164,48 @@ every message from every turn, even once the conversation has grown well
 past the 25-turn point where the model itself stops seeing the older middle
 turns.
 
+## Resuming a session
+
+`python3 cli.py --resume [ID]` continues a stored session, in the REPL or
+with `-p`. `cli.py`'s `_resolve_resume()` loads it before anything else
+starts; a malformed id, missing file or corrupt JSON exits with code 2.
+
+- **With `ID`**: `load_session()` accepts the 8-character id or the full
+  UUID, validated against a strict pattern before it's used in a path.
+- **Without `ID`**: `find_latest_session(cwd)` picks the most recently
+  updated session whose `cwd` is the current directory and whose `history`
+  isn't empty, skipping unreadable files.
+
+`ui/repl.py`'s `main(resume_session=...)` then:
+
+- **Builds a fresh system message** with `_build_system_message()`, the same
+  function a new session uses. Skills are re-scanned, so ones added, edited
+  or removed since the session was created are reflected (see
+  [`docs/skills.md`](skills.md)). The system message is never stored.
+- **Uses the current launch directory**, not the stored `cwd`, for relative
+  paths, project skills and permission checks. A notice is printed if they
+  differ; the stored `cwd` is left unchanged.
+- **Uses this launch's model** and updates the stored `model`.
+- **Rebuilds the conversation** with `messages_from_history()`, the inverse
+  of the conversion above. Tool calls split across entries are merged back
+  into one `AIMessage` and given new ids, tool output is truncated again for
+  the model, a call with no recorded result gets a placeholder, and a result
+  with no call is dropped.
+- **Appends to the same file**, and to the same event log when it can be
+  found: `find_full_session_id()` recovers the full UUID from the log's
+  filename. Otherwise a new UUID with the same first 8 characters is used.
+
+Limitations:
+
+- Images aren't restored; only a message's text is stored.
+- A turn that was interrupted midway isn't restored, since its messages were
+  never written. Its run stays at `status: "running"`.
+- Opening one session in two processes at once isn't guarded against: the
+  last write wins.
+- Slack sessions share this directory and aren't marked as such, so
+  `--resume` without an id can pick one if the bot's `allowed_dir` is the
+  current directory. Pass an id in that case.
+
 ## Judgment calls made without an existing precedent
 
 This codebase had no prior concept of "provider", a config directory, or a
@@ -199,7 +242,7 @@ short session id — these were decided explicitly rather than guessed:
 
 ## Testing
 
-`tests/test_sessions.py` covers the data shapes, message-conversion rules
+`tests/test_sessions.py` covers resuming, the data shapes, message-conversion rules
 (including multi-tool-call splitting and the `ok` heuristic), run
 classification, atomic-write behavior (including that `save_session()`
 swallows a write failure), the write queue itself (`save_session()` doesn't
